@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>IITM BS Portal — StateSync Course Dashboard</title>
+    <link rel="stylesheet" href="/static/css/style.css" />
+    <!-- Dexie.js & Vue 2 via CDN -->
+    <script src="https://unpkg.com/dexie@3.2.7/dist/dexie.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vue@2.7.16/dist/vue.min.js"></script>
+</head>
+<body>
+    <div id="student-dashboard-app" v-cloak>
+        <!-- Top IITM Portal Header -->
+        <header class="top-navbar">
+            <div class="brand-group">
+                <div class="iitm-badge">IITM BS</div>
+                <div>
+                    <h1 class="portal-title">Course &amp; StateSync Dashboard</h1>
+                    <p class="portal-subtitle" v-if="student">
+                        [[ student.name ]] ([[ student.roll_number ]]) • Device: <code>[[ deviceId ]]</code>
+                    </p>
+                </div>
+            </div>
+
+            <!-- Live Sync & Connectivity Controls -->
+            <div class="sync-controls">
+                <button v-if="authenticated" class="btn btn-outline" @click="logoutUser">
+                    Logout
+                </button>
+                <span class="version-pill">State v[[ stateVersion ]]</span>
+
+                <span class="status-pill" :class="'status-' + syncStatus">
+                    <span class="dot"></span>
+                    <span v-if="syncStatus === 'synced'">Synced with Cloud</span>
+                    <span v-else-if="syncStatus === 'syncing'">Syncing...</span>
+                    <span v-else-if="syncStatus === 'local_saved'">Saved Locally (Pending Sync)</span>
+                    <span v-else-if="syncStatus === 'conflict'">Conflict Detected</span>
+                    <span v-else>Offline (IndexedDB Active)</span>
+                </span>
+
+                <button
+                    class="btn btn-outline"
+                    @click="toggleSimulatedOffline"
+                    title="Toggle simulated network drop for testing"
+                >
+                    [[ simulateOffline ? 'Go Online' : 'Simulate Offline' ]]
+                </button>
+
+                <button
+                    class="btn btn-primary"
+                    @click="syncNow()"
+                    :disabled="!effectiveOnline || syncStatus === 'syncing'"
+                >
+                    Sync Now
+                </button>
+            </div>
+        </header>
+
+        <!-- Loading State -->
+        <div v-if="loading" class="loading-screen">
+            <div class="spinner"></div>
+            <p>Reconstructing operational state &amp; course workspace...</p>
+        </div>
+         <!-- Sign In / Login View -->
+<section v-else-if="!authenticated" class="auth-wrapper">
+    <div class="auth-card">
+        <div class="auth-tabs">
+            <button
+                :class="{ active: authMode === 'register' }"
+                @click="authMode = 'register'; authError = ''"
+            >
+                Sign Up
+            </button>
+            <button
+                :class="{ active: authMode === 'login' }"
+                @click="authMode = 'login'; authError = ''"
+            >
+                Login
+            </button>
+        </div>
+
+        <h2>[[ authMode === 'register' ? 'Create Student Account' : 'Student Login' ]]</h2>
+        <p class="auth-subtitle">
+            [[ authMode === 'register'
+                ? 'Enter your name, email, and password to open your StateSync dashboard.'
+                : 'Sign in with your registered email and password.' ]]
+        </p>
+
+        <form @submit.prevent="submitAuth" class="auth-form">
+            <div v-if="authMode === 'register'" class="form-group">
+                <label>Full Name</label>
+                <input
+                    type="text"
+                    v-model="authForm.name"
+                    placeholder="Enter your full name"
+                    required
+                />
+            </div>
+
+            <div class="form-group">
+                <label>Email Address</label>
+                <input
+                    type="email"
+                    v-model="authForm.email"
+                    placeholder="student@example.com"
+                    required
+                />
+            </div>
+
+            <div class="form-group">
+                <label>Password</label>
+                <input
+                    type="password"
+                    v-model="authForm.password"
+                    placeholder="At least 6 characters"
+                    required
+                />
+            </div>
+
+            <p v-if="authError" class="auth-error">[[ authError ]]</p>
+
+            <button type="submit" class="btn btn-primary auth-submit" :disabled="authSubmitting">
+                [[ authSubmitting
+                    ? 'Please wait...'
+                    : (authMode === 'register' ? 'Sign Up & Open Dashboard' : 'Login to Dashboard') ]]
+            </button>
+        </form>
+    </div>
+</section>
+        <!-- Main Workspace -->
+        <main v-else class="workspace-container">
+            <!-- State Reconstruction Banner -->
+            <section v-if="recoveryBanner" class="reconstruction-banner">
+                <div class="banner-content">
+                    <strong>State Reconstructed:</strong>
+                    <span>[[ recoveryBanner.message ]]</span>
+                </div>
+                <button class="banner-close" @click="recoveryBanner = null">&times;</button>
+            </section>
+
+            <!-- Course Switcher Strip (3 Courses) -->
+            <nav class="course-switcher">
+                <button
+                    v-for="course in courses"
+                    :key="course.code"
+                    class="course-tab"
+                    :class="{ active: activeCourse && activeCourse.code === course.code }"
+                    @click="selectCourse(course.code)"
+                >
+                    <span class="course-code">[[ course.code ]]</span>
+                    <span class="course-name">[[ course.title ]]</span>
+                    <span class="course-credits">[[ course.credits ]] Cr</span>
+                </button>
+            </nav>
+
+            <!-- Two-Column Portal Grid -->
+            <div class="content-grid" v-if="activeCourse && operationalState">
+                <!-- Left Sidebar: Weeks & Lessons -->
+                <aside class="sidebar-panel">
+                    <div class="panel-header">
+                        <h3>Course Syllabus</h3>
+                        <small>Instructor: [[ activeCourse.instructor ]]</small>
+                    </div>
+
+                    <div
+                        v-for="weekObj in activeCourse.curriculum.weeks"
+                        :key="weekObj.week"
+                        class="week-block"
+                    >
+                        <button
+                            class="week-header-btn"
+                            :class="{ active: activeWeekData && activeWeekData.week === weekObj.week }"
+                            @click="selectWeek(weekObj.week)"
+                        >
+                            <span>Week [[ weekObj.week ]]</span>
+                            <small>[[ weekObj.title ]]</small>
+                        </button>
+
+                        <ul
+                            v-if="activeWeekData && activeWeekData.week === weekObj.week"
+                            class="lesson-list"
+                        >
+                            <li
+                                v-for="lesson in weekObj.lessons"
+                                :key="lesson.id"
+                                :class="{ active: activeLesson && activeLesson.id === lesson.id }"
+                                @click="selectLesson(lesson.id)"
+                            >
+                                <span>&#9654; [[ lesson.title ]]</span>
+                                <small>[[ formatTime(lesson.duration) ]]</small>
+                            </li>
+                        </ul>
+                    </div>
+
+                    <!-- Quick Calculator Widget (Temporary Calculations State) -->
+                    <div class="calc-card">
+                        <h4>Quick Calculation Scratch</h4>
+                        <div class="calc-row">
+                            <input
+                                type="text"
+                                v-model="operationalState.unsaved_work.calculator_expression"
+                                @input="persistMutation('CALC_TYPING')"
+                                @keyup.enter="evaluateCalculator"
+                                placeholder="e.g. (85 * 0.4) + (90 * 0.6)"
+                            />
+                            <button class="btn btn-sm btn-primary" @click="evaluateCalculator">=</button>
+                        </div>
+                        <div class="calc-result" v-if="operationalState.unsaved_work.calculator_result">
+                            Result: <strong>[[ operationalState.unsaved_work.calculator_result ]]</strong>
+                        </div>
+                    </div>
+                </aside>
+
+                <!-- Right Main Stage: Tabs for Lecture, Assignment & Scratchpad -->
+                <section class="main-stage">
+                    <!-- Workflow Tabs -->
+                    <div class="stage-tabs">
+                        <button
+                            :class="{ active: operationalState.navigation.active_tab === 'lecture' }"
+                            @click="selectTab('lecture')"
+                        >
+                            Video Lecture
+                        </button>
+                        <button
+                            :class="{ active: operationalState.navigation.active_tab === 'assignment' }"
+                            @click="selectTab('assignment')"
+                        >
+                            Graded Assignment (Drafts)
+                        </button>
+                        <button
+                            :class="{ active: operationalState.navigation.active_tab === 'scratchpad' }"
+                            @click="selectTab('scratchpad')"
+                        >
+                            Notes &amp; Scratchpad
+                        </button>
+                    </div>
+
+                    <!-- TAB 1: Video Lecture -->
+                    <div v-if="operationalState.navigation.active_tab === 'lecture'" class="stage-card">
+                        <div class="lesson-meta">
+                            <h2>[[ activeLesson ? activeLesson.title : 'Lecture' ]]</h2>
+                            <span class="workflow-badge">
+                                Stage: [[ operationalState.workflow_stage.step ]]
+                            </span>
+                        </div>
+
+                        <div class="video-player-box">
+                            <div class="video-screen">
+                                <div class="video-overlay-info">
+                                    <p class="course-tag">[[ activeCourse.code ]] • Week [[ activeWeekData.week ]]</p>
+                                    <h3>[[ activeLesson ? activeLesson.title : '' ]]</h3>
+                                    <div class="timestamp-readout">
+                                        [[ formatTime(operationalState.ui_position.video_timestamp) ]]
+                                        /
+                                        [[ formatTime(activeLesson ? activeLesson.duration : 900) ]]
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="video-controls">
+                                <button class="btn btn-primary" @click="toggleVideoPlayback">
+                                    [[ videoPlaying ? 'Pause' : 'Play Lecture' ]]
+                                </button>
+                                <input
+                                    type="range"
+                                    min="0"
+                                    :max="activeLesson ? activeLesson.duration : 900"
+                                    :value="operationalState.ui_position.video_timestamp"
+                                    @input="seekVideo($event.target.value)"
+                                    class="seek-slider"
+                                />
+                                <span class="time-label">
+                                    [[ formatTime(operationalState.ui_position.video_timestamp) ]]
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- TAB 2: Graded Assignment (Unsaved Work Capture) -->
+                    <div v-if="operationalState.navigation.active_tab === 'assignment'" class="stage-card">
+                        <div class="lesson-meta">
+                            <h2>Week [[ activeWeekData.week ]] Practice &amp; Graded Quiz</h2>
+                            <span class="workflow-badge">Auto-Drafting Enabled</span>
+                        </div>
+
+                        <div v-if="activeWeekData && activeWeekData.quiz && activeWeekData.quiz.length">
+                            <div
+                                v-for="(q, idx) in activeWeekData.quiz"
+                                :key="q.id"
+                                class="quiz-question-box"
+                            >
+                                <p class="question-text"><strong>Q[[ idx + 1 ]].</strong> [[ q.question ]]</p>
+                                <div class="options-grid">
+                                    <label
+                                        v-for="opt in q.options"
+                                        :key="opt"
+                                        class="option-item"
+                                        :class="{ selected: currentQuizAnswers[q.id] === opt }"
+                                    >
+                                        <input
+                                            type="radio"
+                                            :name="q.id"
+                                            :value="opt"
+                                            :checked="currentQuizAnswers[q.id] === opt"
+                                            @change="selectQuizOption(q.id, opt)"
+                                        />
+                                        <span>[[ opt ]]</span>
+                                    </label>
+                                </div>
+                            </div>
+
+                            <div class="quiz-actions">
+                                <button class="btn btn-primary" @click="submitQuiz">Evaluate Draft</button>
+                                <span v-if="quizSubmittedScore" class="score-pill">
+                                    Score: <strong>[[ quizSubmittedScore ]]</strong>
+                                </span>
+                            </div>
+                        </div>
+                        <p v-else class="empty-note">No quiz questions configured for this week yet.</p>
+                    </div>
+
+                    <!-- TAB 3: Notes & Scratchpad -->
+                    <div v-if="operationalState.navigation.active_tab === 'scratchpad'" class="stage-card">
+                        <div class="lesson-meta">
+                            <h2>Lecture Notes &amp; Unsaved Scratchpad</h2>
+                            <span class="workflow-badge">Persists Across Devices</span>
+                        </div>
+                        <textarea
+                            class="scratchpad-textarea"
+                            rows="10"
+                            v-model="operationalState.unsaved_work.scratchpad_text"
+                            @input="onScratchpadInput"
+                            placeholder="Write derivations, proofs, or unfinished notes here. Even if you lose internet, close the browser, or switch devices, this exact text stays recoverable..."
+                        ></textarea>
+                    </div>
+                </section>
+            </div>
+        </main>
+
+        <!-- Conflict Resolution Modal (HTTP 409) -->
+        <div v-if="conflictData" class="modal-backdrop">
+            <div class="modal-card">
+                <div class="modal-header">
+                    <h3>State Sync Conflict Detected</h3>
+                    <small>
+                        Server is at <strong>v[[ conflictData.server_version ]]</strong>
+                        (Device: <code>[[ conflictData.server_device ]]</code>) while your local state was based on
+                        <strong>v[[ stateVersion ]]</strong>.
+                    </small>
+                </div>
+
+                <div class="conflict-list">
+                    <div v-for="item in conflictData.conflicts" :key="item.field" class="conflict-item">
+                        <h4>[[ item.label ]]</h4>
+                        <div class="diff-columns">
+                            <div class="diff-box server-box">
+                                <strong>Cloud / Other Device</strong>
+                                <pre>[[ JSON.stringify(item.server_value, null, 2) ]]</pre>
+                            </div>
+                            <div class="diff-box client-box">
+                                <strong>This Device (Local)</strong>
+                                <pre>[[ JSON.stringify(item.client_value, null, 2) ]]</pre>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="modal-actions">
+                    <button class="btn btn-outline" @click="resolveConflict('keep_server')">
+                        Keep Cloud State
+                    </button>
+                    <button class="btn btn-outline" @click="resolveConflict('keep_client')">
+                        Keep This Device
+                    </button>
+                    <button class="btn btn-primary" @click="resolveConflict('merge')">
+                        Smart Merge Both
+                    </button>
+                </div>
+            </div>
+        </div>
+        
+    </div>
+
+    <!-- Frontend Modules (Strict Load Order) -->
+    <script src="/static/js/db/dexieStore.js"></script>
+    <script src="/static/js/services/syncEngine.js"></script>
+    <script src="/static/js/appFactory.js"></script>
+    <script>
+        document.addEventListener("DOMContentLoaded", function () {
+            const dashboardApp = createStudentDashboardApp({
+                dbName: "StateSyncIITMPortalDB",
+                apiBaseUrl: "/api/state"
+            });
+            dashboardApp.mount("#student-dashboard-app");
+        });
+    </script>
+</body>
+</html>
