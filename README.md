@@ -15,7 +15,7 @@ I built this full-stack student dashboard for the SpectoV Hackathon. The main go
   Storage: Dexie.js (IndexedDB wrapper)
 
 <h4>APP visuals</h4>
-<img src="./sep1.png">    <img src="./sep3.png">
+<img src="./sep1.PNG">    <img src="./sep3.PNG">
 
-<img src="./sep2.png">      <img src="./sep4.png">
+<img src="./sep2.PNG">      <img src="./sep4.PNG">
 
